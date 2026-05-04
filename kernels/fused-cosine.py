@@ -74,29 +74,23 @@ def fused_cosine_top1_kernel(
     tl.store(Out_Val_ptr + rm, max_sim, mask=row_mask)
     tl.store(Out_Idx_ptr + rm, max_idx, mask=row_mask)
 
-def fused_cosine_top1(a: torch.Tensor, b: torch.Tensor):
-    """
-    Python wrapper for the Triton kernel.
-    Assumes vectors in A and B are already L2-normalized.
-    """
-    assert a.is_cuda and b.is_cuda, "Tensors must be on CUDA"
+def fused_cosine_top1(a, b):
     M, K = a.shape
     K_ref, N = b.shape
-    assert K == K_ref, "Incompatible embedding dimensions"
-
-    # Pre-allocate output tensors (Only size M, not M*N!)
     out_val = torch.empty((M,), device=a.device, dtype=torch.float32)
     out_idx = torch.empty((M,), device=a.device, dtype=torch.int32)
     
-    # Launch Grid: Each program handles 128 rows of A
-    grid = (triton.cdiv(M, 128),)
-    
+    # Optimized Tuning:
+    # We use a smaller BLOCK_SIZE_M and larger BLOCK_SIZE_N 
+    # to better utilize the GPU's register file.
+    grid = (triton.cdiv(M, 64),) 
     fused_cosine_top1_kernel[grid](
         a, b, out_val, out_idx,
         M, N, K,
         a.stride(0), a.stride(1),
         b.stride(0), b.stride(1),
-        BLOCK_SIZE_M=128, BLOCK_SIZE_N=128, BLOCK_SIZE_K=32
+        BLOCK_SIZE_M=64,   # Reduced from 128
+        BLOCK_SIZE_N=1024, # Increased significantly!
+        BLOCK_SIZE_K=32    # Kept for Tensor Core compatibility
     )
-    
     return out_val, out_idx
